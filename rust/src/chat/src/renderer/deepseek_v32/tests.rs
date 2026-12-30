@@ -39,18 +39,21 @@ fn effort_enables_binary_thinking_and_none_disables_it() {
         (EffortValue::from("custom"), true),
         (EffortValue::Number(42.into()), true),
         (EffortValue::from("none"), false),
+        (EffortValue::from("off"), false),
     ] {
         request.chat_options.reasoning_effort = Some(effort);
         let rendered = DeepSeekV32ChatRenderer::default().render(&request).unwrap();
-        assert_eq!(
-            rendered.prompt.into_text().unwrap().ends_with("<think>"),
-            enabled
-        );
+        let suffix = if enabled { "<think>" } else { "</think>" };
+        assert!(rendered.prompt.into_text().unwrap().ends_with(suffix));
         assert_eq!(
             rendered.effective_template_kwargs["enable_thinking"],
             enabled
         );
     }
+
+    request.chat_options.reasoning_effort = Some(EffortValue::from("off"));
+    request.chat_options.template_kwargs = [("enable_thinking".to_string(), json!(true))].into();
+    assert!(render_request(&request).ends_with("<think>"));
 }
 
 fn render_result(request: &ChatRequest) -> Result<String, Error> {

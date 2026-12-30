@@ -182,6 +182,22 @@ impl ReasoningControl {
         Ok(Self::from_request(request)?.fallback(Self::from_template_kwargs(defaults)?))
     }
 
+    /// Binary renderers treat a typed effort mapped to `off` like `none`.
+    /// Explicit request toggles still take precedence.
+    pub(crate) fn resolve_binary(
+        request: &ChatRequest,
+        defaults: &HashMap<String, Value>,
+    ) -> Result<Self> {
+        let options = &request.chat_options;
+        let control = match &options.reasoning_effort {
+            Some(EffortValue::String(effort)) if effort == "off" => {
+                Self::from_kwargs(&options.template_kwargs, Some(&EffortValue::from("none")))?
+            }
+            _ => Self::from_request(request)?,
+        };
+        Ok(control.fallback(Self::from_template_kwargs(defaults)?))
+    }
+
     /// Fill this higher-priority source's missing decision or effort from `defaults`.
     ///
     /// `Default` inherits the whole lower-priority state. `Enabled { effort: None }`

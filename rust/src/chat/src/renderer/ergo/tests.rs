@@ -142,13 +142,15 @@ fn reference_conversation_token_sequence() {
 fn thinking_off_closes_the_reasoning_block() {
     let open = "\nAssistant<ctrl0><ctrl1>";
     let closed = "\nAssistant<ctrl0><ctrl1><ctrl2>";
-    let cases: [(Value, Option<&str>, &str); 5] = [
+    let cases: [(Value, Option<&str>, &str); 7] = [
         (json!({}), None, open),
         (json!({"thinking": false}), None, closed),
         (json!({"enable_thinking": false}), None, closed),
         // Python sets `enable_thinking=false` for `reasoning_effort="none"`.
         (json!({}), Some("none"), closed),
         (json!({"thinking": true}), Some("none"), open),
+        (json!({}), Some("off"), closed),
+        (json!({"enable_thinking": true}), Some("off"), open),
     ];
     for (kwargs, effort, tail) in cases {
         let mut request = request(vec![ChatMessage::user("hi")]);

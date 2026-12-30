@@ -36,7 +36,7 @@ impl DeepSeekV32ChatRenderer {
 impl ChatRenderer for DeepSeekV32ChatRenderer {
     fn render(&self, request: &ChatRequest) -> Result<RenderedPrompt> {
         request.validate()?;
-        let reasoning = ReasoningControl::resolve(request, &self.default_template_kwargs)?
+        let reasoning = ReasoningControl::resolve_binary(request, &self.default_template_kwargs)?
             .fallback(ReasoningControl::Disabled);
 
         Ok(RenderedPrompt {

@@ -209,7 +209,7 @@ impl ChatRenderer for ErgoChatRenderer {
     fn render(&self, request: &ChatRequest) -> Result<RenderedPrompt> {
         request.validate()?;
         // Ergo reasons unless the request turns `thinking` off; it has no effort levels.
-        let reasoning = ReasoningControl::resolve(request, &self.default_template_kwargs)?
+        let reasoning = ReasoningControl::resolve_binary(request, &self.default_template_kwargs)?
             .fallback(ReasoningControl::Enabled { effort: None });
         let token_ids = self.encode_messages(request, reasoning.is_enabled())?;
         Ok(RenderedPrompt {
