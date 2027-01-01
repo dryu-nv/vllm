@@ -10,12 +10,13 @@ import httpx
 import numpy as np
 import pytest
 import pytest_asyncio
+from PIL import Image
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import LlamaConfig, TokenizersBackend
 
 from tests.utils import RemoteLaunchRenderServer
-from vllm.multimodal.utils import encode_audio_url, encode_video_url
+from vllm.multimodal.utils import encode_audio_url, encode_image_url, encode_video_url
 
 pytestmark = pytest.mark.skip_rust_frontend(
     "`vllm launch render` does not start the Rust frontend yet"
@@ -217,6 +218,40 @@ def test_chat_render_rejects_over_budget_video_tensors(
                 timeout=30,
             )
             assert response.status_code == 200, response.text[:1000]
+
+
+def test_chat_render_minimax_image_resize_preserves_video():
+    model = "MiniMaxAI/MiniMax-M3.1-Flash"
+    args = [
+        "--host",
+        "127.0.0.1",
+        "--dtype",
+        "float32",
+        "--max-model-len",
+        "4096",
+        "--limit-mm-per-prompt",
+        '{"image": 1, "video": 1}',
+        "--mm-processor-kwargs",
+        '{"images_kwargs": {"do_resize": false}}',
+    ]
+    image = encode_image_url(Image.new("RGB", (28, 28)), format="PNG")
+    video = encode_video_url(np.zeros((4, 28, 28, 3), dtype=np.uint8))
+    content = [
+        {"type": "image_url", "image_url": {"url": image}},
+        {"type": "video_url", "video_url": {"url": video}},
+        {"type": "text", "text": "Describe the image and video."},
+    ]
+    with RemoteLaunchRenderServer(model, args) as server:
+        response = httpx.post(
+            server.url_for("v1/chat/completions/render"),
+            json={"model": model, "messages": [{"role": "user", "content": content}]},
+            timeout=30,
+        )
+        assert response.status_code == 200, response.text[:1000]
+        items = response.json()["features"]["mm_placeholders"]
+        # Only the image stays 28x28. Video has two temporal patches of 6x6.
+        assert sum(items["image"][0]["is_embed"]) == 1
+        assert sum(items["video"][0]["is_embed"]) == 72
 
 
 def test_chat_render_llava_video_budget_uses_effective_options():

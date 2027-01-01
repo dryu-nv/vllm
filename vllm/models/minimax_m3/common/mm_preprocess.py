@@ -30,6 +30,7 @@ from vllm.multimodal.processing import (
     PromptUpdate,
     PromptUpdateDetails,
 )
+from vllm.multimodal.processing.context import _resolve_mm_processor_kwargs
 from vllm.multimodal.processing.processor import HFMultiModalInputs
 from vllm.multimodal.video import (
     VIDEO_LOADER_REGISTRY,
@@ -97,6 +98,15 @@ class MiniMaxM3VLProcessingInfo(BaseProcessingInfo):
     def get_video_processor(self, **kwargs: object) -> MiniMaxM3VLVideoProcessor:
         return self.get_hf_processor(**kwargs).video_processor
 
+    def resolve_vision_kwargs(self, mm_kwargs: Mapping[str, object]) -> dict[str, Any]:
+        # A synthetic request kwarg would override configured per-modality
+        # settings. Supply the raw-frame default after merging real overrides,
+        # but before routing flat kwargs to both modalities.
+        config = self.ctx.model_config.get_multimodal_config()
+        merged = config.merge_mm_processor_kwargs(mm_kwargs)
+        merged["do_resize"] = True
+        return _resolve_mm_processor_kwargs(merged, self.supported_mm_processor_kwargs)
+
     def _get_vision_info(
         self,
         *,
@@ -123,7 +133,7 @@ class MiniMaxM3VLProcessingInfo(BaseProcessingInfo):
         # defaults are read per modality. Per-key fallback mirrors the
         # processor, whose own defaults feed ``resolve_max_long_side_pixel``
         # the same way.
-        merged = self.ctx.get_merged_mm_kwargs(mm_kwargs)
+        merged = self.resolve_vision_kwargs(mm_kwargs)
         # Kwargs scoped to this modality (``images_kwargs`` / ``videos_kwargs``)
         # override the flat ones.
         scoped = merged.get("images_kwargs" if modality == "image" else "videos_kwargs")
@@ -139,12 +149,15 @@ class MiniMaxM3VLProcessingInfo(BaseProcessingInfo):
 
         # No volumetric cap here: token counting must not raise; the video
         # processor enforces its volume cap on the real inputs.
-        new_h, new_w = compute_aligned_size(
-            image_height,
-            image_width,
-            factor,
-            max_long_side_pixel=resolved_long_side,
-        )
+        if merged.get("do_resize") is False:
+            new_h, new_w = image_height, image_width
+        else:
+            new_h, new_w = compute_aligned_size(
+                image_height,
+                image_width,
+                factor,
+                max_long_side_pixel=resolved_long_side,
+            )
         grid_h = new_h // patch_size
         grid_w = new_w // patch_size
 
@@ -356,7 +369,11 @@ class MiniMaxM3VLMultiModalProcessor(
         hf_kwargs: Mapping[str, object],
     ) -> BatchFeature:
         # Override the video processor's default for vLLM's raw-frame inputs.
-        merged = dict(do_resize=True, **hf_kwargs)
+        if hf_kwargs.get("do_resize", True) is not True:
+            raise ValueError(
+                "MiniMax-M3 requires do_resize=True for raw images and videos."
+            )
+        merged = self.info.resolve_vision_kwargs(hf_kwargs)
         return self.info.ctx.call_hf_processor(
             self.info.get_hf_processor(**hf_kwargs),
             hf_data,

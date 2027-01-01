@@ -273,3 +273,175 @@ def test_video_cache_miss_preserves_metadata(
     )
     text = tokenizer.decode(out["input_ids"][0])
     assert ("seconds" in text) is expected_timestamps
+
+
+@pytest.mark.parametrize("modality", ["image", "video"])
+def test_explicit_resize(mm_processor, modality):
+    frames = np.zeros((4, 28, 28, 3), dtype=np.uint8)
+    item = frames[0] if modality == "image" else frames
+
+    def process(**kwargs):
+        return mm_processor(
+            f"]<]{modality}[>[",
+            mm_items=mm_processor.info.parse_mm_data({modality: [item]}),
+            hf_processor_mm_kwargs=kwargs,
+        )
+
+    assert process(do_resize=True)["prompt_token_ids"] == process()["prompt_token_ids"]
+    with pytest.raises(ValueError, match="do_resize=True"):
+        process(do_resize=False)
+
+
+@pytest.mark.parametrize("with_image", [False, True])
+@pytest.mark.parametrize("image_resize", [False, True])
+def test_image_override_preserves_video_resize(mm_processor, with_image, image_resize):
+    frames = np.full((4, 28, 28, 3), 80, dtype=np.uint8)
+    data = {"video": [frames]}
+    prompt = "]<]video[>["
+    if with_image:
+        data["image"] = [frames[0]]
+        prompt = "]<]image[>[" + prompt
+
+    def process(opts, cache=None):
+        return mm_processor(
+            prompt,
+            mm_items=mm_processor.info.parse_mm_data(data),
+            hf_processor_mm_kwargs=opts,
+            cache=cache,
+        )
+
+    default = process({})
+    override = {"images_kwargs": {"do_resize": image_resize}}
+    cache = MultiModalProcessorOnlyCache(mm_processor.info.ctx.model_config)
+    first = process(override, cache)
+    second = process({}, cache)
+    assert first["mm_hashes"]["video"] == second["mm_hashes"]["video"]
+    assert second["prompt_token_ids"] == default["prompt_token_ids"]
+    assert first["mm_placeholders"]["video"][0].get_num_embeds() == 72
+    if with_image:
+        assert first["mm_placeholders"]["image"][0].get_num_embeds() == (
+            36 if image_resize else 1
+        )
+        assert second["mm_placeholders"]["image"][0].get_num_embeds() == 36
+
+
+@pytest.mark.parametrize("scope", ["images_kwargs", "videos_kwargs"])
+def test_shared_cap_survives_partial_hit(mm_processor, scope):
+    frames = np.full((4, 196, 196, 3), 80, dtype=np.uint8)
+    info = mm_processor.info
+    kw = {"max_long_side_pixel": 168, scope: {"max_long_side_pixel": 196}}
+    data = {"image": [frames[0]], "video": [frames]}
+
+    def process(selected, cache=None):
+        prompt = "".join(f"]<]{modality}[>[" for modality in selected)
+        return mm_processor(
+            prompt,
+            mm_items=info.parse_mm_data(selected),
+            hf_processor_mm_kwargs=kw,
+            cache=cache,
+        )
+
+    cache = MultiModalProcessorOnlyCache(info.ctx.model_config)
+    cold = process(data)
+    process({"video": data["video"]}, cache)
+    assert cache.is_cached_item(cold["mm_hashes"]["video"][0])
+    assert not cache.is_cached_item(cold["mm_hashes"]["image"][0])
+    warm = process(data, cache)
+    expected = (49, 72) if scope == "images_kwargs" else (36, 98)
+    dims = dict(image_width=196, image_height=196, mm_kwargs=kw)
+    predicted = (
+        info.get_num_image_tokens(image_processor=info.get_image_processor(), **dims),
+        info.get_num_video_tokens(
+            image_processor=info.get_video_processor(), num_frames=4, **dims
+        ),
+    )
+
+    def counts(out):
+        return tuple(out["mm_placeholders"][m][0].get_num_embeds() for m in data)
+
+    assert cold["mm_hashes"] == warm["mm_hashes"]
+    assert counts(cold) == counts(warm) == expected == predicted
+
+
+@pytest.mark.parametrize("scope", ["images_kwargs", "videos_kwargs"])
+def test_scoped_resize_opt_out_token_count(mm_processor, scope):
+    frames = np.zeros((4, 28, 28, 3), dtype=np.uint8)
+    info = mm_processor.info
+    opts = {scope: {"do_resize": False}}
+    data = {"image": [frames[0]], "video": [frames]}
+    out = mm_processor(
+        "]<]image[>[]<]video[>[",
+        mm_items=info.parse_mm_data(data),
+        hf_processor_mm_kwargs=opts,
+    )
+    dims = dict(image_width=28, image_height=28, mm_kwargs=opts)
+    predicted = (
+        info.get_num_image_tokens(image_processor=info.get_image_processor(), **dims),
+        info.get_num_video_tokens(
+            image_processor=info.get_video_processor(), num_frames=4, **dims
+        ),
+    )
+    expected = (1, 72) if scope == "images_kwargs" else (36, 2)
+    assert (
+        tuple(out["mm_placeholders"][kind][0].get_num_embeds() for kind in data)
+        == expected
+    )
+    assert predicted == expected
+
+
+@pytest.mark.parametrize("resize,side", [(False, 28), (True, 168)])
+def test_video_volume_limit_uses_effective_dimensions(resize, side):
+    video = torch.zeros((4, 3, 28, 28), dtype=torch.uint8)
+    pixels = 4 * side * side
+    proc = MiniMaxM3VLVideoProcessor()
+    proc.max_total_pixels = pixels
+    out = proc.preprocess(videos=[video], do_resize=resize, return_tensors="pt")
+    assert _merged_tokens(out["video_grid_thw"][0]) == 2 * (side // FACTOR) ** 2
+    proc.max_total_pixels = pixels - 1
+    with pytest.raises(ValueError, match="max_total_pixels"):
+        proc.preprocess(videos=[video], do_resize=resize, return_tensors="pt")
+
+
+@pytest.mark.parametrize("scope", ["images_kwargs", "videos_kwargs"])
+def test_configured_resize_precedence(mm_processor, scope):
+    config = ModelConfig(
+        mm_processor.info.ctx.model_config.model,
+        max_model_len=4096,
+        limit_mm_per_prompt={"image": 1, "video": 1},
+        mm_processor_kwargs={scope: {"do_resize": False}},
+    )
+    processor = MULTIMODAL_REGISTRY.create_processor(config)
+    frames = np.zeros((4, 28, 28, 3), dtype=np.uint8)
+    data = {"image": [frames[0]], "video": [frames]}
+    cache = MultiModalProcessorOnlyCache(config)
+
+    def counts(opts):
+        out = processor(
+            "]<]image[>[]<]video[>[",
+            mm_items=processor.info.parse_mm_data(data),
+            hf_processor_mm_kwargs=opts,
+            cache=cache,
+        )
+        return tuple(out["mm_placeholders"][m][0].get_num_embeds() for m in data)
+
+    expected = (1, 72) if scope == "images_kwargs" else (36, 2)
+    assert counts({}) == expected
+    assert counts({"do_resize": True}) == (36, 72)
+    assert counts({"do_resize": True, scope: {"do_resize": False}}) == expected
+    assert counts({}) == expected
+
+
+@pytest.mark.parametrize("modality,side", [("image", 3584), ("video", 2184)])
+def test_unresized_grid_matches_profile_bounds(modality, side):
+    def process(width):
+        frame = torch.zeros((3, FACTOR, width), dtype=torch.uint8)
+        if modality == "image":
+            return MiniMaxM3VLImageProcessor().preprocess([frame], do_resize=False)
+        return MiniMaxM3VLVideoProcessor().preprocess(
+            videos=[frame.repeat(4, 1, 1, 1)], do_resize=False
+        )
+
+    assert process(side)[f"{modality}_grid_thw"][0][-1] == side // PATCH_SIZE
+    for width in (FACTOR + 2, side + FACTOR):
+        with pytest.raises(ValueError, match="do_resize=False"):
+            process(width)

@@ -679,6 +679,19 @@ Our OpenAI-compatible server accepts multi-modal data via the [Chat Completions 
     For certain models, we provide alternative chat templates inside [examples](../../examples).
     For example, VLM2Vec uses [examples/pooling/embed/template/vlm2vec_phi3v.jinja](../../examples/pooling/embed/template/vlm2vec_phi3v.jinja) which is different from the default one for Phi-3-Vision.
 
+### MiniMax M3 resize settings
+
+MiniMax M3 resizes raw images and videos by default. If you supply pre-sized
+images, pass `--mm-processor-kwargs '{"images_kwargs":{"do_resize":false}}'`
+to keep their dimensions while still resizing video frames. Use
+`videos_kwargs` instead to opt out for video only. A flat `do_resize: false`
+request is unsupported.
+
+With resizing disabled, both dimensions must be multiples of the patch size
+times the merge size (28). The largest aligned side is 3,584 pixels for
+images and 2,184 pixels for video. The video limit of 301,056,000 pixels
+(width × height × frames) applies whether or not resizing is enabled.
+
 ### Media Download Cache
 
 Set `VLLM_MEDIA_CACHE` to a directory to cache media downloaded from URLs on disk.

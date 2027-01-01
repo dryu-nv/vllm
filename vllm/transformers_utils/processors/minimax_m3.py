@@ -178,6 +178,14 @@ def resolve_max_long_side_pixel(
     return detail_map[detail]
 
 
+def _validate_unresized_grid(height: int, width: int, factor: int, cap: int) -> None:
+    if height % factor or width % factor or max(height, width) > cap:
+        raise ValueError(
+            f"With do_resize=False, both dimensions must be multiples of {factor} "
+            f"and at most {cap} pixels, got {height}x{width}"
+        )
+
+
 class MiniMaxM3VLImageProcessorKwargs(ImagesKwargs, total=False):  # type: ignore[call-arg]
     patch_size: int
     temporal_patch_size: int
@@ -263,6 +271,10 @@ class MiniMaxM3VLImageProcessor(TorchvisionBackend):
                     stacked_images,
                     size=SizeDict(height=resized_height, width=resized_width),
                     resample=resample,
+                )
+            else:
+                _validate_unresized_grid(
+                    height, width, factor, IMAGE_DETAIL_MAX_LONG_SIDE_PIXEL["high"]
                 )
             resized_images_grouped[shape] = stacked_images
 
@@ -444,12 +456,17 @@ class MiniMaxM3VLVideoProcessor(BaseVideoProcessor):
                     max_long_side_pixel=max_long_side,
                     min_short_side=self.min_short_side_pixel,
                 )
-                if resized_height * resized_width * num_frames > self.max_total_pixels:
-                    raise ValueError(
-                        f"video area {resized_height * resized_width * num_frames} "
-                        f"(width * height * frames) exceeds max_total_pixels "
-                        f"{self.max_total_pixels} after resizing"
-                    )
+            else:
+                _validate_unresized_grid(
+                    height, width, factor, VIDEO_DETAIL_MAX_LONG_SIDE_PIXEL["high"]
+                )
+            pixels = resized_height * resized_width * num_frames
+            if pixels > self.max_total_pixels:
+                raise ValueError(
+                    f"video area {pixels} (width * height * frames) "
+                    f"exceeds max_total_pixels {self.max_total_pixels}"
+                )
+            if do_resize:
                 stacked_videos = stacked_videos.view(
                     batch_size * num_frames, channels, height, width
                 )
